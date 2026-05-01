@@ -9,46 +9,45 @@ A working plan for the Go tool that simulates a distributed query across three *
 | Phase | What happens |
 |--------|----------------|
 | **Scatter** | Coordinator parses the SQL-like request once, then sends the same plan (filter + aggregation kind) to each segment concurrently. |
-| **Local compute** | Each segment scans its own `data.csv`, applies `WHERE`, computes a **partial** aggregate (e.g. sum & count for `AVG`). |
+| **Local compute** | Each segment scans its own shard CSV under `data/`, applies `WHERE`, computes a **partial** aggregate (e.g. sum & count for `AVG`). |
 | **Gather / merge** | Coordinator collects all partial results and combines them with aggregation-aware math so the final value matches “as if” one big table had been scanned. |
 
 ---
 
-## Step 1 — Segment folders and mock data
+## Step 1 — Segment files and mock data
 
-- [ ] Create three directories (e.g. `segment1`, `segment2`, `segment3`) at agreed paths under the repo.
-- [ ] In each segment, add `data.csv` with **1,000,000** rows of mock robot logs.
-- [ ] Columns: **ID**, **Status**, **Battery**, **Timestamp** (header row + consistent CSV formatting).
-- [ ] Define conventions: valid `Status` values (e.g. `Active` / `Idle` / …), `Battery` numeric range, timestamp format.
+- [x] Three shard files: `data/segment_01.csv` … `segment_03.csv` (paths in `coordinator.DefaultSegmentPaths`).
+- [x] **`cmd/gensegments`**: writes **1,000,000** rows per file (regenerate: `go run ./cmd/gensegments`). Files are **gitignored** (~39 MiB each).
+- [x] Columns: **`ID`** (unique log row id), **`robot_id`** (1–300 fleet), **`Status`**, **`Battery`**, **`Timestamp`** (RFC3339 UTC).
+- [x] Conventions: statuses `Active` / `Idle` / `Charging` / `Error`; battery `0.00–100.00`; timestamps uniform in **[2026-04-23, 2026-04-30]** (see generator `tsMin`/`tsMax`).
 
 ---
 
 ## Step 2 — Coordinator: parse SQL-like query
 
-- [ ] Implement a **Coordinator** entry (function or small package) that accepts a string query, e.g. `SELECT AVG(Battery) WHERE Status=Active`.
-- [ ] Parse (at minimum) **aggregation** (`AVG`, and optionally `COUNT` / `SUM` if we want symmetry) and **WHERE** equality on `Status` (and extensibility notes for later).
-- [ ] Produce an internal **query plan** (struct) the segments can execute without reparsing raw SQL.
+- [x] **`internal/coordinator`**: `ParseQuery`, `Run`, `scanSegment`; CLI **`cmd/mpp`** accepts the query string as argv.
+- [x] Parsed today: **`SELECT AVG(Battery) WHERE Status=<value>`** (keywords case-insensitive; status filter **exact** match to CSV). `COUNT` / `SUM` reserved for later.
+- [x] Internal **`QueryPlan`** (`Agg`, `MeasureColumn`, `StatusEquals`) — segments execute the plan without reparsing SQL.
 
 ---
 
 ## Step 3 — Parallel segment execution
 
-- [ ] Coordinator **spawns three goroutines** (one per segment), each loading/querying its segment’s `data.csv`.
-- [ ] Each goroutine returns a **partial result** sized for the aggregation (e.g. for `AVG`: sum + count for matching rows).
-- [ ] Use channels, `sync.WaitGroup`, or errgroup-style pattern so all segments finish (or fail) before merge.
+- [x] **`Run`** spawns **one goroutine per segment path** (three by default), each streaming its CSV.
+- [x] Each worker returns a **partial** `{sum, count}` for matching rows (enough for global `AVG`).
+- [x] **`sync.WaitGroup`** + mutex-collected errors; **`errors.Join`** when returning failures.
 
 ---
 
 ## Step 4 — Aggregate final answer
 
-- [ ] Coordinator **merges** the three partial results using correct aggregation semantics:
-  - [ ] **AVG**: weighted merge from partial sums and counts across segments.
-  - [ ] Document why naive “average of averages” would be wrong (different denominators per segment).
-- [ ] Print or return the single final answer (and optionally timing / per-segment stats for demos).
+- [x] **`mergeAVG`**: total `sum / total count` across partials — **not** the average of segment averages (segment row counts differ, so averaging averages would bias the result).
+- [x] CLI prints **one** numeric result (`%.6f`). Per-segment stats / timing not implemented (optional demo enhancement).
 
 ---
 
-## After approval
+## Done / logistics
 
-1. Implement Step 1 (data generation script or Go generator — decide tooling).
-2. Wire Steps 2–4 in Go (`go.mod`, CLI binary, README optional unless requested).
+1. ~~Implement Step 1~~ — `cmd/gensegments`.
+2. ~~Wire Steps 2–4~~ — `internal/coordinator`, `cmd/mpp`, `go.mod`.
+3. Remote: `origin/main` on GitHub (user); global Cursor rule documents explicit Go error handling.
