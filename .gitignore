@@ -1,0 +1,2 @@
+# Generated segment shards (regenerate: go run ./cmd/gensegments)
+data/segment_*.csv
